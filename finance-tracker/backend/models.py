@@ -159,7 +159,7 @@ class NetWorthSnapshot(BaseModel):
 
 # --- Subscriptions -----------------------------------------------------------
 
-SpendingFrequency = Literal["one_time", "weekly", "biweekly", "monthly", "quarterly", "annual"]
+SpendingFrequency = Literal["one_time", "weekly", "biweekly", "monthly", "quarterly", "semiannual", "annual"]
 
 
 class SpendingCategoryDef(BaseModel):
@@ -173,6 +173,47 @@ class SpendingCategoryDef(BaseModel):
 class CategoryRuleRequest(BaseModel):
     merchant_name: str
     category: str  # dynamic — any valid category key
+    # When set, the category applies to this one transaction instead of to
+    # every transaction from the merchant.
+    transaction_id: Optional[str] = None
+
+
+class AutoRuleInput(BaseModel):
+    """A pattern rule that assigns a category to every matching transaction."""
+    pattern: str
+    match_type: Literal["contains", "regex"] = "contains"
+    category: str
+    enabled: bool = True
+
+
+class AutoRule(AutoRuleInput):
+    id: str
+    # Filled in on list responses: how many spending transactions in the
+    # last 90 days this rule currently decides the category for.
+    match_count: Optional[int] = None
+
+
+class AutoRulePreviewRequest(BaseModel):
+    pattern: str
+    match_type: Literal["contains", "regex"] = "contains"
+    window_days: int = 90
+
+
+class CategoryReorderRequest(BaseModel):
+    keys: List[str]
+
+
+class AutoRuleReorderRequest(BaseModel):
+    ids: List[str]
+
+
+class AgentMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class AgentChatRequest(BaseModel):
+    messages: List[AgentMessage]
 
 
 class FrequencyRuleRequest(BaseModel):
@@ -214,6 +255,13 @@ class IncomeSummary(BaseModel):
     total_monthly: float
     sources: List[IncomeSource]
     window_days: int
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    # First day of the period that bank history actually covers.
+    covered_start_date: Optional[str] = None
+    # "average" = deposits ÷ months covered; "pay_cadence" = projected from
+    # paycheck frequency (used for periods under 60 days).
+    basis: Optional[str] = None
 
 
 # --- Goals & planning --------------------------------------------------------
@@ -279,3 +327,28 @@ class DashboardSummary(BaseModel):
     source_counts_by_kind: Dict[str, int]
     account_count: int
     last_synced_at: Optional[str] = None
+    window_days: Optional[int] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    # Spending and income the user chose to leave out of the figures above.
+    excluded_spending_total: float = 0.0
+    excluded_spending_count: int = 0
+    excluded_income_total: float = 0.0
+    excluded_income_count: int = 0
+    excluded_categories: List[str] = []
+
+
+class RefundTagRequest(BaseModel):
+    # True = count as a refund, False = never a refund, None = decide automatically.
+    refund: Optional[bool] = None
+    # Category the refund reduces; applies to this transaction only.
+    category: Optional[str] = None
+
+
+class AgentApplyRequest(BaseModel):
+    # Actions exactly as returned by POST /agent/chat.
+    actions: List[Dict[str, Any]]
+
+
+class ExclusionRequest(BaseModel):
+    excluded: bool

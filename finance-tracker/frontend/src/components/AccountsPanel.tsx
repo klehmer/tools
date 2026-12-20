@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Building2, Trash2, RefreshCw, Upload, Pencil, Link2, KeyRound, EyeOff, Eye } from "lucide-react";
+import { Building2, History, Trash2, RefreshCw, Upload, Pencil, Link2, KeyRound, EyeOff, Eye } from "lucide-react";
 import { api, formatCurrencyCents } from "../services/api";
 import type { Account, Source, SourceKind } from "../types";
 import { CsvImportModal } from "./CsvImportModal";
@@ -55,6 +55,27 @@ export function AccountsPanel({ reloadKey, onChange }: Props) {
     setBusy(source.source_id);
     try {
       await api.syncSource(source.source_id);
+      notifyChange();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const [notice, setNotice] = useState<string | null>(null);
+
+  /** Pull older history than the regular 90-day sync reaches. */
+  const backfillSource = async (source: Source) => {
+    setBusy(source.source_id);
+    setNotice(null);
+    try {
+      const r = await api.backfillSource(source.source_id);
+      setNotice(
+        `Backfill added ${r.new_transactions} transaction${r.new_transactions === 1 ? "" : "s"}. ` +
+          `History now runs ${r.earliest_date ?? "?"} to ${r.latest_date ?? "?"}.` +
+          (r.errors.length ? ` Problems: ${r.errors.join("; ")}` : "")
+      );
       notifyChange();
     } catch (e: any) {
       setError(e.message);
@@ -127,6 +148,11 @@ export function AccountsPanel({ reloadKey, onChange }: Props) {
 
   return (
     <div className="space-y-5">
+      {notice && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
       {sources.map((source) => {
         const accs = sourceAccounts[source.source_id] || [];
         const isBusy = busy === source.source_id;
@@ -160,6 +186,17 @@ export function AccountsPanel({ reloadKey, onChange }: Props) {
                   >
                     <RefreshCw className={`h-3 w-3 ${isBusy ? "animate-spin" : ""}`} />
                     Sync
+                  </button>
+                )}
+                {source.kind === "simplefin" && (
+                  <button
+                    onClick={() => backfillSource(source)}
+                    disabled={isBusy}
+                    title="Fetch older history. Regular sync only covers the last 90 days; this pages back until the bank has nothing more. Can take a minute."
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <History className="h-3 w-3" />
+                    Backfill history
                   </button>
                 )}
                 <button

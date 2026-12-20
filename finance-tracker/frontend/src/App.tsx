@@ -8,6 +8,8 @@ import {
   RefreshCw,
   Settings,
   Plus,
+  Sparkles,
+  List,
 } from "lucide-react";
 import { api } from "./services/api";
 import type { StatusResponse } from "./types";
@@ -15,19 +17,23 @@ import { DashboardPanel } from "./components/DashboardPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
 import { SpendingPanel } from "./components/SpendingPanel";
 import { IncomePanel } from "./components/IncomePanel";
+import { TransactionsPanel } from "./components/TransactionsPanel";
 import { GoalsPanel } from "./components/GoalsPanel";
+import { AgentPanel } from "./components/AgentPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AddSourceModal } from "./components/AddSourceModal";
 import { SettingsModal } from "./components/SettingsModal";
 
-type Tab = "dashboard" | "accounts" | "spending" | "income" | "goals";
+type Tab = "dashboard" | "accounts" | "spending" | "transactions" | "income" | "goals" | "analyst";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" /> },
   { id: "accounts", label: "Accounts", icon: <Wallet className="h-4 w-4" /> },
   { id: "spending", label: "Spending", icon: <CreditCard className="h-4 w-4" /> },
+  { id: "transactions", label: "Transactions", icon: <List className="h-4 w-4" /> },
   { id: "income", label: "Income", icon: <ArrowUpRight className="h-4 w-4" /> },
   { id: "goals", label: "Goals & plan", icon: <Target className="h-4 w-4" /> },
+  { id: "analyst", label: "Analyst", icon: <Sparkles className="h-4 w-4" /> },
 ];
 
 export default function App() {
@@ -145,9 +151,16 @@ export default function App() {
                   <AccountsPanel reloadKey={reloadKey} onChange={bump} />
                 )}
                 {tab === "spending" && <SpendingPanel key={reloadKey} />}
+                {tab === "transactions" && <TransactionsPanel key={reloadKey} />}
                 {tab === "income" && <IncomePanel key={reloadKey} />}
                 {tab === "goals" && <GoalsPanel key={reloadKey} />}
               </ErrorBoundary>
+              {/* Stays mounted so the conversation survives switching tabs. */}
+              <div className={tab === "analyst" ? "" : "hidden"}>
+                <ErrorBoundary label="analyst">
+                  <AgentPanel onApplied={bump} />
+                </ErrorBoundary>
+              </div>
             </main>
           </>
         )}
@@ -171,6 +184,7 @@ export default function App() {
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           onSaved={handleSettingsSaved}
+          onPreferenceChanged={bump}
           status={status}
         />
       </ErrorBoundary>

@@ -79,17 +79,21 @@ def _bridge_host(access_url: str) -> str:
 def fetch_accounts(
     access_url: str,
     start_days: int = 90,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Fetch accounts + transactions from the SimpleFIN bridge.
 
-    Returns the raw SimpleFIN payload with added-in ``_normalized`` accounts
-    and transactions that match the internal Plaid-shaped schema.
-
-    ``start_days`` defaults to 90 because the bridge caps requests at 90 days
-    anyway — asking for more just produces a warning message in the payload.
+    By default fetches the most recent ``start_days`` days. Pass ``start``
+    and ``end`` to fetch an older window instead — the bridge caps each
+    request at 90 days (and recommends 45 or fewer), but older windows can
+    be requested one at a time; see ``backfill_windows``.
     """
-    start_ts = int((datetime.utcnow() - timedelta(days=start_days)).timestamp())
-    url = f"{access_url.rstrip('/')}/accounts?start-date={start_ts}"
+    if start is None:
+        start = datetime.utcnow() - timedelta(days=start_days)
+    url = f"{access_url.rstrip('/')}/accounts?start-date={int(start.timestamp())}"
+    if end is not None:
+        url += f"&end-date={int(end.timestamp())}"
     try:
         resp = requests.get(url, timeout=60)
     except requests.RequestException as e:
@@ -103,6 +107,36 @@ def fetch_accounts(
     except ValueError as e:
         raise SimpleFinError(f"invalid JSON from SimpleFIN: {e}")
     return payload
+
+
+# The bridge warns above 45 days per request and may cap there in future.
+BACKFILL_CHUNK_DAYS = 45
+
+
+def backfill_windows(
+    access_url: str,
+    max_days: int = 730,
+    stop_after_empty: int = 2,
+    pause_seconds: float = 1.0,
+):
+    """Yield ``(start, end, payload)`` for successive older windows, newest
+    first, until ``stop_after_empty`` windows in a row contain no
+    transactions or ``max_days`` of history has been requested.
+    """
+    now = datetime.utcnow()
+    empty_streak = 0
+    offset = 0
+    while offset < max_days:
+        end = now - timedelta(days=offset)
+        start = now - timedelta(days=min(offset + BACKFILL_CHUNK_DAYS, max_days))
+        payload = fetch_accounts(access_url, start=start, end=end)
+        count = sum(len(a.get("transactions") or []) for a in payload.get("accounts", []))
+        yield start, end, payload
+        empty_streak = empty_streak + 1 if count == 0 else 0
+        if empty_streak >= stop_after_empty:
+            return
+        offset += BACKFILL_CHUNK_DAYS
+        time.sleep(pause_seconds)
 
 
 def _classify_type(sf_account: Dict[str, Any]) -> tuple[str, Optional[str]]:
@@ -152,7 +186,9 @@ def normalize_payload(
     errors = [
         e
         for e in (payload.get("errors") or [])
-        if "90 days" not in str(e).lower() and "capped" not in str(e).lower()
+        if "90 days" not in str(e).lower()
+        and "45 days" not in str(e).lower()
+        and "capped" not in str(e).lower()
     ]
 
     for acc in payload.get("accounts", []):

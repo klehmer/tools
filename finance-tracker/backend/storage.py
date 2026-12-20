@@ -33,6 +33,10 @@ GOALS_FILE = DATA_DIR / "goals.json"
 META_FILE = DATA_DIR / "meta.json"
 CATEGORY_RULES_FILE = DATA_DIR / "category_rules.json"
 FREQUENCY_RULES_FILE = DATA_DIR / "frequency_rules.json"
+AUTO_RULES_FILE = DATA_DIR / "auto_rules.json"
+TRANSACTION_CATEGORIES_FILE = DATA_DIR / "transaction_categories.json"
+REFUND_TAGS_FILE = DATA_DIR / "refund_tags.json"
+DASHBOARD_EXCLUSIONS_FILE = DATA_DIR / "dashboard_exclusions.json"
 SPENDING_CATEGORIES_FILE = DATA_DIR / "spending_categories.json"
 
 DEFAULT_SPENDING_CATEGORIES = [
@@ -449,6 +453,129 @@ def delete_category_rule(merchant: str) -> None:
         _write(CATEGORY_RULES_FILE, rules)
 
 
+# --- Per-transaction categories ----------------------------------------------
+#
+# {transaction_id: category}. Used where a merchant-wide choice makes no
+# sense — every paper check shares the "merchant" name "check".
+
+def get_transaction_categories() -> Dict[str, str]:
+    with _lock:
+        return _read(TRANSACTION_CATEGORIES_FILE, {})
+
+
+def save_transaction_category(transaction_id: str, category: str) -> None:
+    with _lock:
+        cats = get_transaction_categories()
+        cats[transaction_id] = category
+        _write(TRANSACTION_CATEGORIES_FILE, cats)
+
+
+def delete_transaction_category(transaction_id: str) -> None:
+    with _lock:
+        cats = get_transaction_categories()
+        cats.pop(transaction_id, None)
+        _write(TRANSACTION_CATEGORIES_FILE, cats)
+
+
+# --- Refund tags ---------------------------------------------------------------
+#
+# {transaction_id: bool}. True = the user says this money in is a refund
+# (counted as negative spending); False = it is not, even if it looks like one.
+
+def get_refund_tags() -> Dict[str, bool]:
+    with _lock:
+        return _read(REFUND_TAGS_FILE, {})
+
+
+def set_refund_tag(transaction_id: str, refund: Optional[bool]) -> None:
+    """``None`` clears the tag, returning the transaction to automatic detection."""
+    with _lock:
+        tags = get_refund_tags()
+        if refund is None:
+            tags.pop(transaction_id, None)
+        else:
+            tags[transaction_id] = bool(refund)
+        _write(REFUND_TAGS_FILE, tags)
+
+
+# --- Dashboard exclusions --------------------------------------------------------
+#
+# {"transactions": [ids], "categories": [category keys], "included": [ids]}.
+# Excluded items stay on the Spending and Transactions pages but are left out
+# of the Dashboard's income, spending and cash-flow figures. "included" lists
+# transactions kept on the Dashboard even though their category is excluded.
+
+def get_dashboard_exclusions() -> Dict[str, List[str]]:
+    with _lock:
+        data = _read(DASHBOARD_EXCLUSIONS_FILE, {})
+        return {"transactions": list(data.get("transactions") or []),
+                "categories": list(data.get("categories") or []),
+                "included": list(data.get("included") or [])}
+
+
+def set_dashboard_exclusion(kind: str, key: str, excluded: bool) -> Dict[str, List[str]]:
+    """``kind`` is "transactions", "categories" or "included"."""
+    with _lock:
+        data = get_dashboard_exclusions()
+        items = [k for k in data[kind] if k != key]
+        if excluded:
+            items.append(key)
+        data[kind] = items
+        _write(DASHBOARD_EXCLUSIONS_FILE, data)
+        return data
+
+
+def clear_transaction_dashboard_choices(transaction_ids) -> None:
+    """Forget per-transaction include/exclude choices for these transactions."""
+    with _lock:
+        ids = set(transaction_ids)
+        data = get_dashboard_exclusions()
+        data["transactions"] = [k for k in data["transactions"] if k not in ids]
+        data["included"] = [k for k in data["included"] if k not in ids]
+        _write(DASHBOARD_EXCLUSIONS_FILE, data)
+
+
+# --- Auto-categorization rules ----------------------------------------------
+#
+# Ordered list of pattern rules. Each rule:
+#   {id, pattern, match_type: "contains"|"regex", category, enabled}
+# The first enabled rule whose pattern matches a transaction's description
+# wins, so list order is priority order.
+
+def list_auto_rules() -> List[Dict[str, Any]]:
+    with _lock:
+        return _read(AUTO_RULES_FILE, [])
+
+
+def save_auto_rule(rule: Dict[str, Any]) -> Dict[str, Any]:
+    """Insert a new rule (appended) or replace the one with the same id."""
+    with _lock:
+        rules = list_auto_rules()
+        for i, r in enumerate(rules):
+            if r["id"] == rule["id"]:
+                rules[i] = rule
+                break
+        else:
+            rules.append(rule)
+        _write(AUTO_RULES_FILE, rules)
+        return rule
+
+
+def delete_auto_rule(rule_id: str) -> None:
+    with _lock:
+        rules = [r for r in list_auto_rules() if r["id"] != rule_id]
+        _write(AUTO_RULES_FILE, rules)
+
+
+def reorder_auto_rules(ordered_ids: List[str]) -> List[Dict[str, Any]]:
+    with _lock:
+        by_id = {r["id"]: r for r in list_auto_rules()}
+        rules = [by_id.pop(i) for i in ordered_ids if i in by_id]
+        rules.extend(by_id.values())  # anything not mentioned keeps its place at the end
+        _write(AUTO_RULES_FILE, rules)
+        return rules
+
+
 # --- Frequency rules ---------------------------------------------------------
 
 def get_frequency_rules() -> Dict[str, str]:
@@ -514,6 +641,19 @@ def update_spending_category(key: str, updates: Dict[str, Any]) -> List[Dict[str
         else:
             raise ValueError(f"Category '{key}' not found")
         cats.sort(key=lambda c: c.get("position", 999))
+        _write(SPENDING_CATEGORIES_FILE, cats)
+        return cats
+
+
+def reorder_spending_categories(ordered_keys: List[str]) -> List[Dict[str, Any]]:
+    """Set the display order. Categories not mentioned keep their relative
+    order after the ones that were."""
+    with _lock:
+        cats = get_spending_categories()
+        rank = {k: i for i, k in enumerate(ordered_keys)}
+        cats.sort(key=lambda c: (rank.get(c["key"], len(rank)), c.get("position", 999)))
+        for i, c in enumerate(cats):
+            c["position"] = i
         _write(SPENDING_CATEGORIES_FILE, cats)
         return cats
 

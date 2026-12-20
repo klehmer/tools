@@ -1,7 +1,17 @@
 import type {
   Account,
+  AgentAction,
+  AgentMessage,
+  AgentReply,
+  AgentStatus,
+  AutoRule,
+  AutoRuleInput,
+  AutoRulePreview,
+  RuleMatchType,
   CsvImportResult,
+  DateRangeValue,
   DashboardSummary,
+  Ledger,
   Goal,
   IncomeSummary,
   ManualAccountInput,
@@ -52,6 +62,20 @@ export interface PlaidConfigInput {
   secret: string;
   env: "sandbox" | "production";
   client_name?: string;
+}
+
+export interface BackfillResult {
+  new_transactions: number;
+  earliest_date: string | null;
+  latest_date: string | null;
+  total_transactions: number;
+  errors: string[];
+}
+
+function rangeQuery(range: DateRangeValue): string {
+  return range.kind === "custom"
+    ? `start_date=${range.start}&end_date=${range.end}`
+    : `window_days=${range.days}`;
 }
 
 export const api = {
@@ -124,7 +148,8 @@ export const api = {
     request<unknown>(`/sync/${source_id}`, { method: "POST" }),
 
   // --- Analytics
-  dashboard: () => request<DashboardSummary>("/dashboard"),
+  dashboard: (range: DateRangeValue = { kind: "preset", days: 90 }) =>
+    request<DashboardSummary>(`/dashboard?${rangeQuery(range)}`),
   networth: () => request<NetWorthSnapshot>("/networth"),
   accounts: () => request<Account[]>("/accounts"),
   transactions: (limit = 200, offset = 0, accountId?: string) => {
@@ -132,20 +157,48 @@ export const api = {
     if (accountId) params.set("account_id", accountId);
     return request<Transaction[]>(`/transactions?${params.toString()}`);
   },
+  ledger: (range: DateRangeValue) =>
+    request<Ledger>(`/transactions/ledger?${rangeQuery(range)}`),
+  /** Leave one transaction out of the Dashboard figures, or put it back. */
+  excludeTransaction: (transaction_id: string, excluded: boolean) =>
+    request<unknown>(`/dashboard/exclusions/transactions/${encodeURIComponent(transaction_id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ excluded }),
+    }),
+  /** Leave a whole category out of the Dashboard figures, or put it back. */
+  excludeCategory: (key: string, excluded: boolean) =>
+    request<unknown>(`/dashboard/exclusions/categories/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body: JSON.stringify({ excluded }),
+    }),
+  /** refund: true = count as a refund, false = never, null = decide automatically. */
+  tagRefund: (transaction_id: string, refund: boolean | null, category?: string) =>
+    request<{ ok: boolean }>(`/transactions/${encodeURIComponent(transaction_id)}/refund`, {
+      method: "PUT",
+      body: JSON.stringify({ refund, category }),
+    }),
   subscriptions: () => request<Subscription[]>("/subscriptions"),
-  income: (windowDays = 90) =>
-    request<IncomeSummary>(`/income?window_days=${windowDays}`),
-  spending: (windowDays = 30) =>
-    request<SpendingBreakdown>(`/spending?window_days=${windowDays}`),
-  categorize: (merchant_name: string, category: string) =>
+  income: (range: DateRangeValue) =>
+    request<IncomeSummary>(`/income?${rangeQuery(range)}`),
+  spending: (range: DateRangeValue) =>
+    request<SpendingBreakdown>(`/spending?${rangeQuery(range)}`),
+  backfillSource: (source_id: string) =>
+    request<BackfillResult>(`/sync/${source_id}/backfill`, { method: "POST" }),
+  /** Pass `transaction_id` to categorize that one transaction rather than the whole merchant. */
+  categorize: (merchant_name: string, category: string, transaction_id?: string) =>
     request<{ ok: boolean }>("/spending/categorize", {
       method: "PUT",
-      body: JSON.stringify({ merchant_name, category }),
+      body: JSON.stringify({ merchant_name, category, transaction_id }),
     }),
   setFrequency: (merchant_name: string, frequency: SpendingFrequency) =>
     request<{ ok: boolean }>("/spending/frequency", {
       method: "PUT",
       body: JSON.stringify({ merchant_name, frequency }),
+    }),
+
+  clearFrequency: (merchant_key: string) =>
+    request<{ ok: boolean }>(`/spending/frequencies/${encodeURIComponent(merchant_key)}`, {
+      method: "DELETE",
     }),
 
   // --- Spending categories
@@ -161,9 +214,52 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cat),
     }),
+  reorderSpendingCategories: (keys: string[]) =>
+    request<SpendingCategoryDef[]>("/spending/categories/order", {
+      method: "PUT",
+      body: JSON.stringify({ keys }),
+    }),
   deleteSpendingCategory: (key: string) =>
     request<SpendingCategoryDef[]>(`/spending/categories/${key}`, {
       method: "DELETE",
+    }),
+
+  // --- Auto-categorization rules
+  listAutoRules: () => request<AutoRule[]>("/spending/auto-rules"),
+  createAutoRule: (rule: AutoRuleInput) =>
+    request<AutoRule[]>("/spending/auto-rules", {
+      method: "POST",
+      body: JSON.stringify(rule),
+    }),
+  updateAutoRule: (id: string, rule: AutoRuleInput) =>
+    request<AutoRule[]>(`/spending/auto-rules/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(rule),
+    }),
+  deleteAutoRule: (id: string) =>
+    request<AutoRule[]>(`/spending/auto-rules/${id}`, { method: "DELETE" }),
+  reorderAutoRules: (ids: string[]) =>
+    request<AutoRule[]>("/spending/auto-rules/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }),
+  previewAutoRule: (pattern: string, match_type: RuleMatchType) =>
+    request<AutoRulePreview>("/spending/auto-rules/preview", {
+      method: "POST",
+      body: JSON.stringify({ pattern, match_type }),
+    }),
+
+  // --- Spending analyst agent
+  agentStatus: () => request<AgentStatus>("/agent/status"),
+  agentApply: (actions: AgentAction[]) =>
+    request<{ results: { ok: boolean; error?: string }[] }>("/agent/apply", {
+      method: "POST",
+      body: JSON.stringify({ actions }),
+    }),
+  agentChat: (messages: AgentMessage[]) =>
+    request<AgentReply>("/agent/chat", {
+      method: "POST",
+      body: JSON.stringify({ messages }),
     }),
 
   // --- Goals

@@ -20,6 +20,7 @@ export default defineConfig({
       "/dashboard": "http://localhost:8000",
       "/goals": "http://localhost:8000",
       "/plan": "http://localhost:8000",
+      "/agent": "http://localhost:8000",
     },
   },
 });

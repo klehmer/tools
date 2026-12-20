@@ -1,66 +1,168 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { api, formatCurrencyCents } from "../services/api";
-import type { IncomeSummary, IncomeSource } from "../types";
+import type { DateRangeValue, IncomeSummary, IncomeSource, LedgerTransaction } from "../types";
+import { DateRangePicker, describeRange, defaultRange } from "./DateRangePicker";
+
+/** Group label for a deposit that is not pay: the description without reference numbers. */
+function otherSourceName(t: LedgerTransaction): string {
+  const transfer = t.name.match(/transfer\s+from\s+[x*#\s]*(\d{4})\b/i);
+  if (transfer) return `Transfer from account ending ${transfer[1]}`;
+  const words = (t.merchant_name || t.name)
+    .split(/\s+/)
+    .filter((w) => !/\d/.test(w) && !/^[x*#—-]+$/i.test(w));
+  const name = words.join(" ").replace(/\b(ACH|CREDIT|CORPORATE)\b/gi, "").replace(/\s+/g, " ").trim();
+  return name || "Other deposits";
+}
+
+function groupOther(rows: LedgerTransaction[], months: number): IncomeSource[] {
+  const groups = new Map<string, { label: string; rows: LedgerTransaction[] }>();
+  for (const t of rows) {
+    const label = otherSourceName(t);
+    const key = label.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { label, rows: [] });
+    groups.get(key)!.rows.push(t);
+  }
+  return [...groups.values()]
+    .map(({ label, rows }) => {
+      const total = rows.reduce((sum, t) => sum - t.amount, 0);
+      return {
+        name: label,
+        average_monthly: total / months,
+        transaction_count: rows.length,
+        deposits: rows.map((t) => ({ date: t.date, amount: -t.amount, description: t.name })),
+      };
+    })
+    .sort((a, b) => b.average_monthly - a.average_monthly);
+}
+
+const sourceTotal = (s: IncomeSource) => s.deposits.reduce((sum, d) => sum + d.amount, 0);
 
 export function IncomePanel() {
-  const [windowDays, setWindowDays] = useState(90);
+  const [range, setRange] = useState<DateRangeValue>(() => defaultRange(30));
   const [data, setData] = useState<IncomeSummary | null>(null);
+  const [other, setOther] = useState<LedgerTransaction[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.income(windowDays).then(setData).catch((e) => setError(e.message));
-  }, [windowDays]);
+    setData(null);
+    setOther(null);
+    Promise.all([api.income(range), api.ledger(range)])
+      .then(([income, ledger]) => {
+        setData(income);
+        setOther(ledger.transactions.filter((t) => t.kind === "other_in"));
+      })
+      .catch((e) => setError(e.message));
+  }, [range]);
 
   if (error) return <div className="text-rose-600">Error: {error}</div>;
-  if (!data) return <div className="text-slate-500">Loading…</div>;
+  if (!data || !other) return <div className="text-slate-500">Loading…</div>;
+
+  const months = Math.max(data.window_days / 30, 1 / 30);
+  const otherSources = groupOther(other, months);
+  const payTotal = data.sources.reduce((sum, s) => sum + sourceTotal(s), 0);
+  const otherTotal = other.reduce((sum, t) => sum - t.amount, 0);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex items-baseline justify-between">
-          <div>
-            <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Monthly income (avg)
-            </div>
-            <div className="mt-1 text-3xl font-semibold text-slate-900">
-              {formatCurrencyCents(data.total_monthly)}
-            </div>
-            <div className="mt-1 text-xs text-slate-500">
-              based on last {data.window_days} days of deposits
-            </div>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex flex-wrap gap-8">
+            <Stat label="Total money in" value={formatCurrencyCents(payTotal + otherTotal)} />
+            <Stat
+              label="Pay & salary"
+              value={formatCurrencyCents(payTotal)}
+              sub={`${formatCurrencyCents(data.total_monthly)}/mo`}
+            />
+            <Stat
+              label="Other money in"
+              value={formatCurrencyCents(otherTotal)}
+              sub={`${formatCurrencyCents(otherTotal / months)}/mo`}
+            />
           </div>
-          <select
-            value={windowDays}
-            onChange={(e) => setWindowDays(Number(e.target.value))}
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
-          >
-            <option value={30}>30 days</option>
-            <option value={60}>60 days</option>
-            <option value={90}>90 days</option>
-            <option value={180}>180 days</option>
-            <option value={365}>365 days</option>
-          </select>
+          <DateRangePicker value={range} onChange={setRange} presets={[30, 60, 90, 180, 365]} />
+        </div>
+        <div className="mt-2 text-xs text-slate-500">
+          Totals for {describeRange(range)}. Refunds and transfers between your own accounts are left
+          out. Only pay and salary count as income on the Dashboard.
         </div>
       </div>
 
-      {data.sources.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-slate-500">
-          No income-like deposits detected in this window.
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {data.sources.map((s) => (
-            <SourceCard key={s.name} source={s} />
-          ))}
-        </div>
-      )}
+      <Section
+        title="Pay & salary"
+        total={payTotal}
+        count={data.sources.reduce((n, s) => n + s.transaction_count, 0)}
+        empty="No pay or salary deposits in this period."
+        sources={data.sources}
+        startExpanded
+      />
+      <Section
+        title="Other money in"
+        total={otherTotal}
+        count={other.length}
+        empty="No other money in for this period."
+        sources={otherSources}
+        startExpanded={false}
+        note="Deposits from outside your accounts that are not pay or refunds: gifts, payouts, interest, deposited checks. To count one as a refund instead, mark it on the Transactions tab."
+      />
     </div>
   );
 }
 
-function SourceCard({ source }: { source: IncomeSource }) {
-  const [expanded, setExpanded] = useState(true);
+function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div>
+      <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{value}</div>
+      {sub && <div className="mt-0.5 text-xs tabular-nums text-slate-500">{sub}</div>}
+    </div>
+  );
+}
+
+function Section({
+  title,
+  total,
+  count,
+  empty,
+  sources,
+  startExpanded,
+  note,
+}: {
+  title: string;
+  total: number;
+  count: number;
+  empty: string;
+  sources: IncomeSource[];
+  startExpanded: boolean;
+  note?: string;
+}) {
+  return (
+    <section className="space-y-3">
+      <div className="flex items-baseline justify-between border-b border-slate-200 pb-1.5">
+        <h2 className="text-sm font-semibold text-slate-800">
+          {title}
+          <span className="ml-2 text-xs font-normal text-slate-500">
+            {count} deposit{count === 1 ? "" : "s"}
+          </span>
+        </h2>
+        <span className="text-sm font-semibold tabular-nums text-slate-900">
+          {formatCurrencyCents(total)}
+        </span>
+      </div>
+      {note && <div className="text-xs text-slate-500">{note}</div>}
+      {sources.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
+          {empty}
+        </div>
+      ) : (
+        sources.map((s) => <SourceCard key={s.name} source={s} startExpanded={startExpanded} />)
+      )}
+    </section>
+  );
+}
+
+function SourceCard({ source, startExpanded }: { source: IncomeSource; startExpanded: boolean }) {
+  const [expanded, setExpanded] = useState(startExpanded);
 
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -81,8 +183,10 @@ function SourceCard({ source }: { source: IncomeSource }) {
           </span>
         </div>
         <span className="text-sm font-semibold tabular-nums text-slate-900">
-          {formatCurrencyCents(source.average_monthly)}
-          <span className="ml-1 text-xs font-normal text-slate-500">/mo</span>
+          {formatCurrencyCents(sourceTotal(source))}
+          <span className="ml-2 text-xs font-normal text-slate-500">
+            {formatCurrencyCents(source.average_monthly)}/mo
+          </span>
         </span>
       </button>
 

@@ -4,6 +4,7 @@ import { Modal } from "./Modal";
 import { SetupPanel } from "./SetupPanel";
 import { SimpleFinForm } from "./SimpleFinForm";
 import type { StatusResponse } from "../types";
+import { DEFAULT_PRESETS, getDefaultRangeDays, presetLabel, setDefaultRangeDays } from "./DateRangePicker";
 
 type Tab = "plaid" | "simplefin";
 
@@ -11,6 +12,8 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  /** Called when a display preference changes, so open pages can reload. */
+  onPreferenceChanged?: () => void;
   status: StatusResponse | null;
   initialTab?: Tab;
 }
@@ -20,8 +23,9 @@ interface Props {
  * + secret; SimpleFIN exchanges a one-shot setup token for an access URL.
  * Both show a "configured" badge once set up so the user can tell at a glance.
  */
-export function SettingsModal({ open, onClose, onSaved, status, initialTab = "plaid" }: Props) {
+export function SettingsModal({ open, onClose, onSaved, onPreferenceChanged, status, initialTab = "plaid" }: Props) {
   const [tab, setTab] = useState<Tab>(initialTab);
+  const [defaultDays, setDefaultDays] = useState(getDefaultRangeDays);
 
   const plaidConfigured = !!status?.configured;
   const simplefinCount = status?.source_counts_by_kind?.simplefin ?? 0;
@@ -36,9 +40,39 @@ export function SettingsModal({ open, onClose, onSaved, status, initialTab = "pl
       open={open}
       onClose={onClose}
       title="Settings"
-      subtitle="Configure aggregator credentials. Both Plaid and SimpleFIN are optional — you can use whichever you prefer, or both."
+      subtitle="Display preferences and bank connections."
       widthClass="max-w-2xl"
     >
+      <div className="mb-6 flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4">
+        <label htmlFor="default-period" className="text-sm">
+          <span className="font-semibold text-slate-800">Default time period</span>
+          <span className="mt-0.5 block text-xs text-slate-500">
+            The period Dashboard, Spending, Transactions and Income open with. You can still change
+            it on each page. Income uses at least 30 days.
+          </span>
+        </label>
+        <select
+          id="default-period"
+          value={defaultDays}
+          onChange={(e) => {
+            const days = Number(e.target.value);
+            setDefaultRangeDays(days);
+            setDefaultDays(days);
+            onPreferenceChanged?.();
+          }}
+          className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-700"
+        >
+          {DEFAULT_PRESETS.map((d) => (
+            <option key={d} value={d}>
+              {presetLabel(d)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Bank connections (optional)
+      </div>
       <div className="mb-5 flex gap-2 rounded-lg border border-slate-200 bg-slate-50 p-1">
         <TabButton
           active={tab === "plaid"}

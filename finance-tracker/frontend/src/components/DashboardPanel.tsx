@@ -7,7 +7,8 @@ import {
   Wallet,
 } from "lucide-react";
 import { api, formatCurrency } from "../services/api";
-import type { DashboardSummary, PeriodProjection, CategorySummary } from "../types";
+import type { DashboardSummary, DateRangeValue, PeriodProjection, CategorySummary } from "../types";
+import { DateRangePicker, defaultRange, describeRange } from "./DateRangePicker";
 
 const CAT_COLORS = [
   "text-indigo-700",
@@ -43,15 +44,38 @@ export function DashboardPanel() {
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [range, setRange] = useState<DateRangeValue>(defaultRange);
+
   useEffect(() => {
-    api.dashboard().then(setData).catch((e) => setError(e.message));
-  }, []);
+    api.dashboard(range).then(setData).catch((e) => setError(e.message));
+  }, [range]);
 
   if (error) return <div className="text-rose-600">Error: {error}</div>;
   if (!data) return <div className="text-slate-500">Loading dashboard…</div>;
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center justify-between gap-3">
+        <div className="text-xs text-slate-500">
+          Income, spending and cash flow are monthly averages over {describeRange(range)}. Net
+          worth is as of the last sync.
+        </div>
+        <DateRangePicker value={range} onChange={setRange} />
+      </div>
+
+      {(data.excluded_spending_count > 0 || data.excluded_income_count > 0 || data.excluded_categories.length > 0) && (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
+          Left out of these figures at your request:
+          {data.excluded_spending_count > 0 &&
+            ` ${data.excluded_spending_count} spending transaction${data.excluded_spending_count === 1 ? "" : "s"} (${formatCurrency(data.excluded_spending_total)})`}
+          {data.excluded_spending_count > 0 && data.excluded_income_count > 0 && ","}
+          {data.excluded_income_count > 0 &&
+            ` ${data.excluded_income_count} income deposit${data.excluded_income_count === 1 ? "" : "s"} (${formatCurrency(data.excluded_income_total)})`}
+          {data.excluded_categories.length > 0 && ` · whole categories: ${data.excluded_categories.join(", ")}`}. Change
+          this on the Spending or Transactions page.
+        </div>
+      )}
+
       {/* Top stat cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         <StatCard
@@ -81,7 +105,10 @@ export function DashboardPanel() {
 
       {/* Financial projections table */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-4 text-sm font-semibold text-slate-700">Financial projections</h3>
+        <h3 className="mb-4 text-sm font-semibold text-slate-700">
+          Financial projections
+          <span className="ml-2 text-xs font-normal text-slate-400">based on {describeRange(range)}</span>
+        </h3>
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
